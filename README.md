@@ -13,6 +13,7 @@ P2P Middleware Engine yang dibangun menggunakan Go dan libp2p. Engine ini berjal
 
 - **GET /status**: Mengembalikan ID Node, jumlah koneksi, dan status network.
 - **GET /peers**: Mengembalikan daftar ID Peer yang ditemukan dalam format JSON array.
+- **GET /messages**: Mengembalikan daftar pesan yang diterima dari jaringan dalam format JSON array (disimpan di memori).
 - **POST /broadcast**: Mengirim pesan JSON ke seluruh jaringan melalui GossipSub.
 - **POST /shutdown**: Mematikan engine secara aman (graceful shutdown).
 
@@ -42,5 +43,19 @@ GOOS=darwin GOARCH=arm64 go build -o p2p-engine main.go
 
 ## Cara Menjalankan
 1. Build binary sesuai sistem operasi Anda.
-2. Jalankan binary tersebut: `./p2p-engine` (Linux/macOS) atau `p2p-engine.exe` (Windows).
-3. Akses API melalui `http://127.0.0.1:8080`.
+2. Jalankan binary tersebut: `./bin/p2p-engine` (Linux/macOS) atau `p2p-engine.exe` (Windows).
+3. Anda dapat menentukan port API dan port P2P melalui flag:
+   - `-port`: Menentukan port API lokal (default: 8080).
+   - `-p2p-port`: Menentukan port listening libp2p (default: 0 untuk random).
+4. Akses API melalui `http://127.0.0.1:<PORT>`.
+
+Contoh menjalankan 2 instance di satu mesin:
+```bash
+# Node 1
+./bin/p2p-engine -port 8080
+
+# Node 2
+./bin/p2p-engine -port 8081 -p2p-port 0
+```
+
+Lihat [TEST_GUIDE.md](TEST_GUIDE.md) untuk panduan pengujian lengkap.

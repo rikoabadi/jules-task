@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"flag"
 	"syscall"
 	"time"
 
@@ -24,7 +25,6 @@ import (
 const (
 	DiscoveryNamespace = "p2p-universal-v1"
 	PubSubTopicName    = "p2p-universal-v1"
-	ListenAddr         = "127.0.0.1:8080"
 )
 
 type Engine struct {
@@ -33,12 +33,14 @@ type Engine struct {
 	PubSub     *pubsub.PubSub
 	Topic      *pubsub.Topic
 	Peers      sync.Map // peer.ID (string) -> time.Time
+	Messages   []interface{}
+	MsgMu      sync.RWMutex
 	ctx        context.Context
 	cancel     context.CancelFunc
 	httpServer *http.Server
 }
 
-func (e *Engine) ServeAPI() {
+func (e *Engine) ServeAPI(port int) {
 	mux := http.NewServeMux()
 
 	// Endpoint 1: GET /status
@@ -72,7 +74,19 @@ func (e *Engine) ServeAPI() {
 		json.NewEncoder(w).Encode(peerList)
 	})
 
-	// Endpoint 3: POST /broadcast
+	// Endpoint 3: GET /messages
+	mux.HandleFunc("/messages", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		e.MsgMu.RLock()
+		defer e.MsgMu.RUnlock()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(e.Messages)
+	})
+
+	// Endpoint 4: POST /broadcast
 	mux.HandleFunc("/broadcast", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -97,7 +111,7 @@ func (e *Engine) ServeAPI() {
 		json.NewEncoder(w).Encode(map[string]string{"status": "success"})
 	})
 
-	// Endpoint 4: POST /shutdown
+	// Endpoint 5: POST /shutdown
 	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -112,12 +126,13 @@ func (e *Engine) ServeAPI() {
 		}()
 	})
 
+	listenAddr := fmt.Sprintf("127.0.0.1:%d", port)
 	e.httpServer = &http.Server{
-		Addr:    ListenAddr,
+		Addr:    listenAddr,
 		Handler: mux,
 	}
 
-	log.Printf("Starting Local API at http://%s", ListenAddr)
+	log.Printf("Starting Local API at http://%s", listenAddr)
 	if err := e.httpServer.ListenAndServe(); err != http.ErrServerClosed {
 		log.Printf("HTTP server error: %v", err)
 	}
@@ -143,12 +158,13 @@ func (e *Engine) Shutdown() {
 	os.Exit(0)
 }
 
-func NewEngine(ctx context.Context) (*Engine, error) {
+func NewEngine(ctx context.Context, p2pPort int) (*Engine, error) {
 	ctx, cancel := context.WithCancel(ctx)
 
 	// 1. Initialize Host
+	listenAddr := fmt.Sprintf("/ip4/0.0.0.0/tcp/%d", p2pPort)
 	h, err := libp2p.New(
-		libp2p.ListenAddrStrings("/ip4/0.0.0.0/tcp/0"),
+		libp2p.ListenAddrStrings(listenAddr),
 		// Future proofing for Tor:
 		// libp2p.Transport(tor.New),
 	)
@@ -188,12 +204,13 @@ func NewEngine(ctx context.Context) (*Engine, error) {
 	}
 
 	engine := &Engine{
-		Host:   h,
-		DHT:    kadDht,
-		PubSub: ps,
-		Topic:  topic,
-		ctx:    ctx,
-		cancel: cancel,
+		Host:     h,
+		DHT:      kadDht,
+		PubSub:   ps,
+		Topic:    topic,
+		Messages: make([]interface{}, 0),
+		ctx:      ctx,
+		cancel:   cancel,
 	}
 
 	// Message handler for GossipSub
@@ -211,6 +228,13 @@ func NewEngine(ctx context.Context) (*Engine, error) {
 				continue
 			}
 			log.Printf("P2P Message from %s: %s", msg.ReceivedFrom, string(msg.Data))
+
+			var payload interface{}
+			if err := json.Unmarshal(msg.Data, &payload); err == nil {
+				engine.MsgMu.Lock()
+				engine.Messages = append(engine.Messages, payload)
+				engine.MsgMu.Unlock()
+			}
 		}
 	}()
 
@@ -278,8 +302,12 @@ func NewEngine(ctx context.Context) (*Engine, error) {
 }
 
 func main() {
+	apiPort := flag.Int("port", 8080, "API port to listen on")
+	p2pPort := flag.Int("p2p-port", 0, "P2P port to listen on (0 for random)")
+	flag.Parse()
+
 	ctx := context.Background()
-	engine, err := NewEngine(ctx)
+	engine, err := NewEngine(ctx, *p2pPort)
 	if err != nil {
 		log.Fatalf("Failed to create engine: %v", err)
 	}
@@ -295,5 +323,5 @@ func main() {
 	}()
 
 	// Start API server (blocking)
-	engine.ServeAPI()
+	engine.ServeAPI(*apiPort)
 }
